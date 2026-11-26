@@ -1,0 +1,22 @@
+# cs3-apps-dev: tag Role=Developer -> VS Code + Git present, LibreOffice absent
+- hosts: localhost
+  connection: local
+  become: true
+  tasks:
+    - name: Git present
+      ansible.builtin.apt:
+        lock_timeout: 1800
+        name: [git]
+        state: present
+        update_cache: true
+    - name: VS Code present
+      community.general.snap:
+        name: code
+        classic: true
+        state: present
+    - name: HR applications absent
+      ansible.builtin.apt:
+        lock_timeout: 1800
+        name: [libreoffice, "libreoffice-*"]
+        state: absent
+        autoremove: true

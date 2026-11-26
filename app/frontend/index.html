@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Innovatech HR portal</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 960px; color: #232f3e; }
+  h1 { margin-bottom: .2rem; } .muted { color: #666; }
+  form { display: grid; grid-template-columns: repeat(4, 1fr) auto; gap: .5rem; margin: 1.5rem 0; }
+  input, select, button { padding: .5rem; font-size: 1rem; }
+  button { background: #ff9900; border: 0; cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: .5rem; border-bottom: 1px solid #ddd; }
+  .Active { color: #1d8102; } .Onboarding, .Offboarding { color: #b7791f; }
+  .Inactive { color: #666; } .Failed, .OffboardingFailed { color: #d13212; }
+</style>
+</head>
+<body>
+<h1>Innovatech HR portal</h1>
+<p class="muted" id="who">Loading…</p>
+
+<div id="hr" hidden>
+  <form id="new">
+    <input name="name" placeholder="Name" required>
+    <input name="email" type="email" placeholder="Email" required>
+    <input name="department" placeholder="Department" required>
+    <select name="role"><option>HR</option><option>Developer</option></select>
+    <button>Onboard</button>
+  </form>
+  <table>
+    <thead><tr><th>ID</th><th>Name</th><th>Email</th><th>Department</th><th>Role</th><th>Status</th><th></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+<p id="denied" hidden>You can sign in, but only HR may manage employees.</p>
+<footer class="muted" style="margin-top:2rem;font-size:.8rem">version __VERSION__</footer>
+
+<script>
+const api = (path, opts) => fetch('/api' + path, opts).then(r => { if (!r.ok) throw r; return r.json(); });
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function load() {
+  const rows = await api('/employees');
+  document.getElementById('rows').innerHTML = rows.map(e => `
+    <tr><td>${esc(e.id)}</td><td>${esc(e.name)}</td><td>${esc(e.email)}</td><td>${esc(e.department)}</td>
+    <td>${esc(e.role)}</td><td class="${esc(e.status)}">${esc(e.status)}</td>
+    <td>${e.status === 'Active' ? `<button onclick="offboard('${esc(e.id)}')">Offboard</button>` : ''}</td></tr>`).join('');
+}
+
+async function offboard(id) {
+  if (!confirm('Offboard employee ' + id + '?')) return;
+  await api('/employees/' + id + '/offboard', { method: 'POST' });
+  load();
+}
+
+document.getElementById('new').onsubmit = async ev => {
+  ev.preventDefault();
+  const body = JSON.stringify(Object.fromEntries(new FormData(ev.target)));
+  await api('/employees', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+  ev.target.reset();
+  load();
+};
+
+api('/me').then(me => {
+  document.getElementById('who').textContent = `Signed in as ${me.user} (${me.groups.join(', ') || 'no group'})`;
+  if (me.canEdit) { document.getElementById('hr').hidden = false; load(); setInterval(load, 15000); }
+  else document.getElementById('denied').hidden = false;
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,110 @@
+# HR portal pipeline: build, test and deploy the containers.
+#   pull request -> code check + docker build (nothing is pushed or deployed)
+#   push to main -> build, push to ECR with the commit SHA as tag, rolling deploy on ECS, smoke test
+name: app
+
+on:
+  pull_request:
+    paths: ["app/**", ".github/workflows/app.yml"]
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/app.yml"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: cs3-terraform
+  cancel-in-progress: false
+
+env:
+  REGISTRY: 519956515893.dkr.ecr.eu-central-1.amazonaws.com
+  CLUSTER: cs3-ecs
+
+jobs:
+  build:
+    runs-on: [self-hosted, cs3]
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Image tag = short commit SHA (immutable, traceable to the commit)
+        id: tag
+        run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Check api code
+        run: python3 -m py_compile app/api/app.py
+
+      - name: Build images
+        run: |
+          sed -i "s/__VERSION__/${{ steps.tag.outputs.tag }}/" app/frontend/index.html
+          for s in frontend api; do
+            docker build -t $REGISTRY/cs3/$s:${{ steps.tag.outputs.tag }} app/$s
+          done
+
+      - name: AWS login via OIDC
+        if: github.event_name != 'pull_request'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::519956515893:role/cs3-github-deploy
+          aws-region: eu-central-1
+
+      - name: Push images to ECR (scan on push)
+        if: github.event_name != 'pull_request'
+        run: |
+          aws ecr get-login-password | docker login --username AWS --password-stdin $REGISTRY
+          for s in frontend api; do docker push $REGISTRY/cs3/$s:${{ steps.tag.outputs.tag }}; done
+
+      - name: Clean up local images (runner disk is small)
+        if: always()
+        run: docker image prune -af --filter "until=1h" >/dev/null || true
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, cs3]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: AWS login via OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::519956515893:role/cs3-github-deploy
+          aws-region: eu-central-1
+
+      - name: Record new image tag
+        run: aws ssm put-parameter --name /cs3/image-tag --value "${{ needs.build.outputs.tag }}" --overwrite >/dev/null
+
+      - name: Rolling deploy (new task definitions)
+        working-directory: terraform/runtime
+        run: |
+          terraform init -input=false
+          terraform apply -input=false -auto-approve
+
+      - name: Wait until both services are stable (circuit breaker rolls back on failure)
+        run: aws ecs wait services-stable --cluster $CLUSTER --services cs3-frontend cs3-api
+
+      - name: Smoke test
+        run: |
+          set -e
+          for s in cs3-frontend cs3-api; do
+            read run want img <<< $(aws ecs describe-services --cluster $CLUSTER --services $s \
+              --query 'services[0].[runningCount,desiredCount,taskDefinition]' --output text)
+            image=$(aws ecs describe-task-definition --task-definition $img --query 'taskDefinition.containerDefinitions[0].image' --output text)
+            echo "$s: $run/$want running, image $image"
+            [ "$run" = "$want" ]
+            [[ "$image" == *":${{ needs.build.outputs.tag }}" ]]
+          done
+          for tg in cs3-frontend cs3-api; do
+            arn=$(aws elbv2 describe-target-groups --names $tg --query 'TargetGroups[0].TargetGroupArn' --output text)
+            healthy=$(aws elbv2 describe-target-health --target-group-arn $arn --query "length(TargetHealthDescriptions[?TargetHealth.State=='healthy'])" --output text)
+            echo "$tg: $healthy healthy targets"
+            [ "$healthy" -ge 2 ]
+          done
+          echo "### Deployed ${{ needs.build.outputs.tag }} - all tasks running and healthy" >> "$GITHUB_STEP_SUMMARY"

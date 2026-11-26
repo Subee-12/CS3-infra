@@ -1,0 +1,126 @@
+# cs3-baseline: applied to every workspace (tag cs3-workspace=true)
+- hosts: localhost
+  connection: local
+  become: true
+  vars:
+    imds: http://169.254.169.254/latest
+  tasks:
+    - name: Get IMDSv2 token
+      ansible.builtin.uri:
+        url: "{{ imds }}/api/token"
+        method: PUT
+        headers: { X-aws-ec2-metadata-token-ttl-seconds: "300" }
+        return_content: true
+      register: token
+
+    - name: Read Username tag
+      ansible.builtin.uri:
+        url: "{{ imds }}/meta-data/tags/instance/Username"
+        headers: { X-aws-ec2-metadata-token: "{{ token.content }}" }
+        return_content: true
+      register: tag_user
+
+    - name: Set facts
+      ansible.builtin.set_fact:
+        ws_user: "{{ tag_user.content | trim }}"
+
+    # --- security baseline ---
+    - name: Desktop, RDP, firewall, auto-updates
+      ansible.builtin.apt:
+        lock_timeout: 1800
+        name: [unattended-upgrades, ufw, xfce4, xfce4-goodies, xrdp]
+        state: present
+
+    - name: Firefox (snap)
+      community.general.snap:
+        name: firefox
+        state: present
+
+    - name: AWS CLI (snap) for storing the first password
+      community.general.snap:
+        name: aws-cli
+        classic: true
+        state: present
+
+    - name: Firewall default deny incoming
+      community.general.ufw:
+        state: enabled
+        policy: deny
+        direction: incoming
+
+    - name: RDP only via Session Manager (localhost)
+      community.general.ufw:
+        rule: allow
+        port: "3389"
+        proto: tcp
+        from_ip: 127.0.0.1
+
+    - name: Use XFCE for RDP sessions
+      ansible.builtin.copy:
+        dest: /etc/skel/.xsession
+        content: "xfce4-session\n"
+        mode: "0644"
+
+    - name: Disable SSH password login
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PasswordAuthentication'
+        line: PasswordAuthentication no
+
+    - name: xrdp may read its TLS key
+      ansible.builtin.user:
+        name: xrdp
+        groups: ssl-cert
+        append: true
+
+    - name: xrdp enabled
+      ansible.builtin.service:
+        name: xrdp
+        state: started
+        enabled: true
+
+    # --- trust the internal portal certificate ---
+    - name: Get portal CA
+      ansible.builtin.command: /snap/bin/aws ssm get-parameter --name /cs3/portal-ca --query Parameter.Value --output text --region eu-central-1
+      register: ca
+      changed_when: false
+      failed_when: false
+
+    - name: Install portal CA
+      ansible.builtin.copy:
+        dest: /usr/local/share/ca-certificates/cs3-portal.crt
+        content: "{{ ca.stdout }}\n"
+        mode: "0644"
+      when: ca.rc == 0
+      notify: update ca
+
+    # --- employee account ---
+    - name: Check if user exists
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ ws_user }}"
+      failed_when: false
+
+    - name: Create employee account with first password
+      when: ws_user not in (ansible_facts.getent_passwd | default({}))
+      block:
+        - name: Generate password
+          ansible.builtin.set_fact:
+            ws_pw: "{{ lookup('ansible.builtin.password', '/dev/null', length=16, chars=['ascii_letters', 'digits']) }}!"
+        - name: Create user (password only set on creation, never overwritten)
+          ansible.builtin.user:
+            name: "{{ ws_user }}"
+            shell: /bin/bash
+            password: "{{ ws_pw | password_hash('sha512') }}"
+            update_password: on_create
+          register: created
+        - name: Store first password for the employee (SecureString), only by the run that created the user
+          when: created.changed
+          ansible.builtin.command: >
+            /snap/bin/aws ssm put-parameter --name /cs3/ws/{{ ws_user }}/password
+            --type SecureString --value '{{ ws_pw }}' --overwrite --region eu-central-1
+          no_log: true
+
+  handlers:
+    - name: update ca
+      ansible.builtin.command: update-ca-certificates

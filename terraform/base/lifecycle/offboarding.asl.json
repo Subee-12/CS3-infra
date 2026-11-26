@@ -1,0 +1,92 @@
+{
+  "Comment": "CS3 offboarding: block sign-in -> remove workspace + disk -> delete account",
+  "QueryLanguage": "JSONata",
+  "StartAt": "DisableUser",
+  "States": {
+    "DisableUser": {
+      "Type": "Task",
+      "Comment": "1. Block sign-in immediately",
+      "Resource": "arn:aws:states:::aws-sdk:cognitoidentityprovider:adminDisableUser",
+      "Arguments": { "UserPoolId": "${user_pool_id}", "Username": "{% $states.input.email %}" },
+      "Assign": { "emp": "{% $states.input %}" },
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "Assign": { "emp": "{% $states.input %}", "reason": "{% $states.errorOutput %}" }, "Next": "MarkFailed" }],
+      "Next": "FindWorkspace"
+    },
+    "FindWorkspace": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:ec2:describeInstances",
+      "Arguments": {
+        "Filters": [
+          { "Name": "tag:Username", "Values": ["{% $emp.username %}"] },
+          { "Name": "tag:cs3-workspace", "Values": ["true"] },
+          { "Name": "instance-state-name", "Values": ["pending", "running", "stopping", "stopped"] }
+        ]
+      },
+      "Assign": { "instances": "{% [$states.result.Reservations.Instances.InstanceId] %}" },
+      "Next": "HasWorkspace"
+    },
+    "HasWorkspace": {
+      "Type": "Choice",
+      "Choices": [{ "Condition": "{% $count($instances) > 0 %}", "Next": "TerminateWorkspace" }],
+      "Default": "DeletePassword"
+    },
+    "TerminateWorkspace": {
+      "Type": "Task",
+      "Comment": "2. Remove workspace; disk is deleted with it",
+      "Resource": "arn:aws:states:::aws-sdk:ec2:terminateInstances",
+      "Arguments": { "InstanceIds": "{% $instances %}" },
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "Assign": { "reason": "{% $states.errorOutput %}" }, "Next": "MarkFailed" }],
+      "Next": "DeletePassword"
+    },
+    "DeletePassword": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:ssm:deleteParameter",
+      "Arguments": { "Name": "{% '/cs3/ws/' & $emp.username & '/password' %}" },
+      "Catch": [{ "ErrorEquals": ["Ssm.ParameterNotFoundException"], "Next": "DeleteUser" }],
+      "Next": "DeleteUser"
+    },
+    "DeleteUser": {
+      "Type": "Task",
+      "Comment": "3. Delete account (removes group memberships too)",
+      "Resource": "arn:aws:states:::aws-sdk:cognitoidentityprovider:adminDeleteUser",
+      "Arguments": { "UserPoolId": "${user_pool_id}", "Username": "{% $emp.email %}" },
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "Assign": { "reason": "{% $states.errorOutput %}" }, "Next": "MarkFailed" }],
+      "Next": "MarkInactive"
+    },
+    "MarkInactive": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Arguments": {
+        "TableName": "${table}",
+        "Key": { "id": { "S": "{% $emp.id %}" } },
+        "UpdateExpression": "SET #s = :s REMOVE instanceId",
+        "ExpressionAttributeNames": { "#s": "status" },
+        "ExpressionAttributeValues": { ":s": { "S": "Inactive" } }
+      },
+      "End": true
+    },
+    "MarkFailed": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Arguments": {
+        "TableName": "${table}",
+        "Key": { "id": { "S": "{% $emp.id %}" } },
+        "UpdateExpression": "SET #s = :s",
+        "ExpressionAttributeNames": { "#s": "status" },
+        "ExpressionAttributeValues": { ":s": { "S": "OffboardingFailed" } }
+      },
+      "Next": "Notify"
+    },
+    "Notify": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Arguments": {
+        "TopicArn": "${topic}",
+        "Subject": "CS3 offboarding failed",
+        "Message": "{% 'Offboarding failed for ' & $emp.email & ': ' & $string($reason) %}"
+      },
+      "Next": "Failed"
+    },
+    "Failed": { "Type": "Fail", "Error": "OffboardingFailed" }
+  }
+}

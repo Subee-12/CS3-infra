@@ -1,0 +1,134 @@
+{
+  "Comment": "CS3 onboarding: account -> workspace -> baseline compliant -> network open -> access",
+  "QueryLanguage": "JSONata",
+  "StartAt": "CreateUser",
+  "States": {
+    "CreateUser": {
+      "Type": "Task",
+      "Comment": "1. Account in Cognito (no group yet = no access)",
+      "Resource": "arn:aws:states:::aws-sdk:cognitoidentityprovider:adminCreateUser",
+      "Arguments": {
+        "UserPoolId": "${user_pool_id}",
+        "Username": "{% $states.input.email %}",
+        "UserAttributes": [
+          { "Name": "email", "Value": "{% $states.input.email %}" },
+          { "Name": "email_verified", "Value": "true" },
+          { "Name": "name", "Value": "{% $states.input.name %}" },
+          { "Name": "custom:department", "Value": "{% $states.input.department %}" }
+        ],
+        "DesiredDeliveryMediums": ["EMAIL"]
+      },
+      "Assign": { "emp": "{% $states.input %}", "tries": 0 },
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "Assign": { "emp": "{% $states.input %}", "reason": "{% $states.errorOutput %}" }, "Next": "MarkFailed" }],
+      "Next": "StartWorkspace"
+    },
+    "StartWorkspace": {
+      "Type": "Task",
+      "Comment": "2. Workspace from the launch template of the role, in the quarantine SG",
+      "Resource": "arn:aws:states:::aws-sdk:ec2:runInstances",
+      "Arguments": {
+        "MinCount": 1,
+        "MaxCount": 1,
+        "LaunchTemplate": {
+          "LaunchTemplateName": "{% $emp.role = 'HR' ? '${lt_hr}' : '${lt_dev}' %}",
+          "Version": "$Latest"
+        },
+        "NetworkInterfaces": [{ "DeviceIndex": 0, "SubnetId": "${ws_subnet}", "Groups": ["${sg_quarantine}"], "AssociatePublicIpAddress": false }],
+        "TagSpecifications": [{
+          "ResourceType": "instance",
+          "Tags": [
+            { "Key": "Name", "Value": "{% 'ws-' & $emp.username %}" },
+            { "Key": "Username", "Value": "{% $emp.username %}" },
+            { "Key": "Role", "Value": "{% $emp.role %}" },
+            { "Key": "EmployeeId", "Value": "{% $emp.id %}" },
+            { "Key": "cs3-workspace", "Value": "true" },
+            { "Key": "Project", "Value": "cs3" }
+          ]
+        }]
+      },
+      "Assign": { "instanceId": "{% $states.result.Instances[0].InstanceId %}" },
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "Assign": { "reason": "{% $states.errorOutput %}" }, "Next": "MarkFailed" }],
+      "Next": "WaitForBaseline"
+    },
+    "WaitForBaseline": {
+      "Type": "Wait",
+      "Seconds": 60,
+      "Next": "CheckCompliance"
+    },
+    "CheckCompliance": {
+      "Type": "Task",
+      "Comment": "3. Baseline + role apps must report Success",
+      "Resource": "arn:aws:states:::aws-sdk:ssm:describeInstanceAssociationsStatus",
+      "Arguments": { "InstanceId": "{% $instanceId %}" },
+      "Assign": { "tries": "{% $tries + 1 %}" },
+      "Output": {
+        "ok": "{% $count($states.result.InstanceAssociationStatusInfos) >= 2 and $count($states.result.InstanceAssociationStatusInfos[Status != 'Success']) = 0 %}"
+      },
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "Assign": { "tries": "{% $tries + 1 %}" }, "Output": { "ok": false }, "Next": "IsCompliant" }],
+      "Next": "IsCompliant"
+    },
+    "IsCompliant": {
+      "Type": "Choice",
+      "Choices": [
+        { "Condition": "{% $states.input.ok %}", "Next": "OpenNetwork" },
+        { "Condition": "{% $tries >= 45 %}", "Assign": { "reason": "baseline not compliant after 45 minutes" }, "Next": "MarkFailed" }
+      ],
+      "Default": "WaitForBaseline"
+    },
+    "OpenNetwork": {
+      "Type": "Task",
+      "Comment": "4. Quarantine SG -> cs3-ws (may reach the portal)",
+      "Resource": "arn:aws:states:::aws-sdk:ec2:modifyInstanceAttribute",
+      "Arguments": { "InstanceId": "{% $instanceId %}", "Groups": ["${sg_ws}"] },
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "Assign": { "reason": "{% $states.errorOutput %}" }, "Next": "MarkFailed" }],
+      "Next": "AddToGroup"
+    },
+    "AddToGroup": {
+      "Type": "Task",
+      "Comment": "5. Access only now: group of the role",
+      "Resource": "arn:aws:states:::aws-sdk:cognitoidentityprovider:adminAddUserToGroup",
+      "Arguments": {
+        "UserPoolId": "${user_pool_id}",
+        "Username": "{% $emp.email %}",
+        "GroupName": "{% $emp.role = 'HR' ? 'cs3-hr' : 'cs3-developers' %}"
+      },
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "Assign": { "reason": "{% $states.errorOutput %}" }, "Next": "MarkFailed" }],
+      "Next": "MarkActive"
+    },
+    "MarkActive": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Arguments": {
+        "TableName": "${table}",
+        "Key": { "id": { "S": "{% $emp.id %}" } },
+        "UpdateExpression": "SET #s = :s, instanceId = :i",
+        "ExpressionAttributeNames": { "#s": "status" },
+        "ExpressionAttributeValues": { ":s": { "S": "Active" }, ":i": { "S": "{% $instanceId %}" } }
+      },
+      "End": true
+    },
+    "MarkFailed": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Arguments": {
+        "TableName": "${table}",
+        "Key": { "id": { "S": "{% $emp.id %}" } },
+        "UpdateExpression": "SET #s = :s",
+        "ExpressionAttributeNames": { "#s": "status" },
+        "ExpressionAttributeValues": { ":s": { "S": "Failed" } }
+      },
+      "Next": "Notify"
+    },
+    "Notify": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Arguments": {
+        "TopicArn": "${topic}",
+        "Subject": "CS3 onboarding failed",
+        "Message": "{% 'Onboarding failed for ' & $emp.email & ': ' & $string($reason) %}"
+      },
+      "Next": "Failed"
+    },
+    "Failed": { "Type": "Fail", "Error": "OnboardingFailed" }
+  }
+}

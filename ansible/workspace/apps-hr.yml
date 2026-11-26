@@ -1,0 +1,20 @@
+# cs3-apps-hr: tag Role=HR -> LibreOffice present, developer tools absent
+- hosts: localhost
+  connection: local
+  become: true
+  tasks:
+    - name: HR applications present
+      ansible.builtin.apt:
+        lock_timeout: 1800
+        name: [libreoffice]
+        state: present
+        update_cache: true
+    - name: Developer applications absent
+      ansible.builtin.apt:
+        lock_timeout: 1800
+        name: [git]
+        state: absent
+    - name: VS Code absent
+      community.general.snap:
+        name: code
+        state: absent

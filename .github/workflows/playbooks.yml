@@ -1,0 +1,50 @@
+# Workspace configuration pipeline: playbooks are checked and published to S3.
+# SSM State Manager picks them up on the next run (every 30 min) on every workspace.
+name: playbooks
+
+on:
+  pull_request:
+    paths: ["ansible/**", ".github/workflows/playbooks.yml"]
+  push:
+    branches: [main]
+    paths: ["ansible/**", ".github/workflows/playbooks.yml"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  publish:
+    runs-on: [self-hosted, cs3]
+    defaults:
+      run:
+        shell: bash
+        working-directory: ansible/workspace
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Syntax check
+        run: |
+          ansible-galaxy collection install community.general >/dev/null
+          for p in *.yml; do ansible-playbook --syntax-check -i localhost, "$p"; done
+
+      - name: AWS login via OIDC
+        if: github.event_name != 'pull_request'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::519956515893:role/cs3-github-deploy
+          aws-region: eu-central-1
+
+      - name: Publish to S3
+        if: github.event_name != 'pull_request'
+        run: aws s3 sync . s3://cs3-playbooks-519956515893/workspace/ --delete --exclude "*" --include "*.yml"
+
+      - name: Apply now on all workspaces (instead of waiting for the 30-minute schedule)
+        if: github.event_name != 'pull_request'
+        run: |
+          for a in cs3-baseline cs3-apps-hr cs3-apps-dev; do
+            id=$(aws ssm list-associations --association-filter-list key=AssociationName,value=$a --query 'Associations[0].AssociationId' --output text)
+            aws ssm start-associations-once --association-ids $id
+            echo "started $a"
+          done

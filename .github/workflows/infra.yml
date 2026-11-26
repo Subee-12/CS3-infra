@@ -1,0 +1,75 @@
+# Infrastructure pipeline: every change to terraform/ is checked, planned and (on main) applied.
+#   pull request -> fmt, validate, tflint, plan   (read-only role, cannot change AWS)
+#   push to main -> same checks + apply            (deploy role)
+name: infra
+
+on:
+  pull_request:
+    paths: ["terraform/base/**", "terraform/runtime/**", ".github/workflows/infra.yml"]
+  push:
+    branches: [main]
+    paths: ["terraform/base/**", "terraform/runtime/**", ".github/workflows/infra.yml"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write # OIDC: short-lived AWS credentials, no stored keys
+  contents: read
+
+concurrency:
+  group: cs3-terraform # infra and app pipeline never change the state at the same time
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_VAR_alert_email: ${{ vars.ALERT_EMAIL }}
+
+jobs:
+  terraform:
+    runs-on: [self-hosted, cs3]
+    strategy:
+      max-parallel: 1 # base before runtime (runtime reads base outputs)
+      fail-fast: true
+      matrix:
+        stack: [base, runtime]
+    defaults:
+      run:
+        shell: bash
+        working-directory: terraform/${{ matrix.stack }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: AWS login via OIDC (${{ github.event_name == 'pull_request' && 'read-only plan role' || 'deploy role' }})
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::519956515893:role/${{ github.event_name == 'pull_request' && 'cs3-github-plan' || 'cs3-github-deploy' }}
+          aws-region: eu-central-1
+
+      - name: Format check
+        run: terraform fmt -check -recursive
+
+      - name: Init
+        run: terraform init -input=false
+
+      - name: Validate
+        run: terraform validate
+
+      - name: Lint (tflint)
+        run: tflint
+
+      - name: Plan
+        run: |
+          terraform plan -input=false -no-color -out=tfplan | tee plan.txt
+          {
+            echo "### Terraform plan: ${{ matrix.stack }}"
+            grep -E '^(Plan:|No changes)' plan.txt || true
+            echo '<details><summary>full plan</summary>'
+            echo
+            echo '```'
+            tail -c 60000 plan.txt
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Apply
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: terraform apply -input=false tfplan
