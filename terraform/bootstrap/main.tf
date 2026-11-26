@@ -11,7 +11,7 @@ data "aws_iam_openid_connect_provider" "github" {
 }
 
 locals {
-  repo  = "repo:Subee-12/CS3-infra"
+  repo  = "repo:Subee-12@232369347/CS3-infra@1473572229" # GitHub sub incl. immutable owner/repo IDs
   state = "arn:aws:s3:::cs2-tfstate-${data.aws_caller_identity.current.account_id}"
 }
 
