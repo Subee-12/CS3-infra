@@ -4,8 +4,7 @@
 name: infra
 
 on:
-  pull_request:
-    paths: ["terraform/base/**", "terraform/runtime/**", ".github/workflows/infra.yml"]
+  pull_request: # always run on PRs, so the required checks always report
   push:
     branches: [main]
     paths: ["terraform/base/**", "terraform/runtime/**", ".github/workflows/infra.yml"]

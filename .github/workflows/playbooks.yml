@@ -3,8 +3,7 @@
 name: playbooks
 
 on:
-  pull_request:
-    paths: ["ansible/**", ".github/workflows/playbooks.yml"]
+  pull_request: # always run on PRs, so the required checks always report
   push:
     branches: [main]
     paths: ["ansible/**", ".github/workflows/playbooks.yml"]

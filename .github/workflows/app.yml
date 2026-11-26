@@ -4,8 +4,7 @@
 name: app
 
 on:
-  pull_request:
-    paths: ["app/**", ".github/workflows/app.yml"]
+  pull_request: # always run on PRs, so the required checks always report
   push:
     branches: [main]
     paths: ["app/**", ".github/workflows/app.yml"]
