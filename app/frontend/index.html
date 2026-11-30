@@ -32,7 +32,11 @@
     <tbody id="rows"></tbody>
   </table>
 </div>
-<p id="denied" hidden>You can sign in, but only HR may manage employees.</p>
+<div id="profile" hidden>
+  <h2>My profile</h2>
+  <table><tbody id="mine"></tbody></table>
+  <p class="muted">Only HR can view or change other employees.</p>
+</div>
 <footer class="muted" style="margin-top:2rem;font-size:.8rem">version __VERSION__</footer>
 
 <script>
@@ -64,7 +68,13 @@ document.getElementById('new').onsubmit = async ev => {
 api('/me').then(me => {
   document.getElementById('who').textContent = `Signed in as ${me.user} (${me.groups.join(', ') || 'no group'})`;
   if (me.canEdit) { document.getElementById('hr').hidden = false; load(); setInterval(load, 15000); }
-  else document.getElementById('denied').hidden = false;
+  else {
+    api('/me/profile').then(p => {
+      document.getElementById('mine').innerHTML = ['id','name','email','department','role','status']
+        .map(k => `<tr><th>${k}</th><td class="${k === 'status' ? esc(p[k]) : ''}">${esc(p[k])}</td></tr>`).join('');
+      document.getElementById('profile').hidden = false;
+    });
+  }
 });
 </script>
 </body>

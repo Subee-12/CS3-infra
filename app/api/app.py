@@ -9,8 +9,12 @@ import time
 import uuid
 import json
 
+import urllib.request
+from functools import lru_cache
+
 import boto3
 import jwt
+from boto3.dynamodb.conditions import Attr
 from flask import Flask, jsonify, request, abort
 
 REGION = os.environ.get("AWS_REGION", "eu-central-1")
@@ -19,6 +23,7 @@ USER_POOL_ID = os.environ["USER_POOL_ID"]
 ONBOARDING_ARN = os.environ["ONBOARDING_ARN"]
 OFFBOARDING_ARN = os.environ["OFFBOARDING_ARN"]
 ISSUER = f"https://cognito-idp.{REGION}.amazonaws.com/{USER_POOL_ID}"
+ALB_KEYS = f"https://public-keys.auth.elb.{REGION}.amazonaws.com"
 EDIT_GROUPS = {"cs3-hr", "cs3-admins"}
 ROLES = {"HR", "Developer"}
 
@@ -33,6 +38,29 @@ def log(event, **fields):
     print(json.dumps({"ts": time.time(), "event": event, **fields}), flush=True)
 
 
+@lru_cache(maxsize=16)
+def alb_public_key(kid):
+    with urllib.request.urlopen(f"{ALB_KEYS}/{kid}", timeout=5) as r:
+        return r.read().decode()
+
+
+def user_info(sub):
+    """Verified user info (e-mail) from the ALB header x-amzn-oidc-data (signed by the ALB, ES256)."""
+    data = request.headers.get("x-amzn-oidc-data")
+    if not data:
+        abort(401)
+    try:
+        kid = jwt.get_unverified_header(data)["kid"]
+        info = jwt.decode(data, alb_public_key(kid), algorithms=["ES256"])
+    except (jwt.PyJWTError, KeyError, OSError) as e:
+        log("auth_failed", reason=f"oidc-data: {e}")
+        abort(401)
+    if info.get("sub") != sub:  # both headers must belong to the same user
+        log("auth_failed", reason="sub mismatch")
+        abort(401)
+    return info
+
+
 def current_user():
     token = request.headers.get("x-amzn-oidc-accesstoken")
     if not token:
@@ -44,12 +72,8 @@ def current_user():
     except jwt.PyJWTError as e:
         log("auth_failed", reason=str(e))
         abort(401)
-    # e-mail for display only: from the ALB user-info header (authorization uses the verified token above)
-    email = None
-    data = request.headers.get("x-amzn-oidc-data")
-    if data:
-        email = jwt.decode(data, options={"verify_signature": False}).get("email")
-    return {"user": email or claims.get("username"), "groups": claims.get("cognito:groups", [])}
+    info = user_info(claims.get("sub"))
+    return {"user": info.get("email", "").lower(), "groups": claims.get("cognito:groups", [])}
 
 
 def require_edit():
@@ -73,6 +97,17 @@ def health():
 def me():
     u = current_user()
     return {**u, "canEdit": bool(EDIT_GROUPS & set(u["groups"]))}
+
+
+@app.get("/api/me/profile")
+def my_profile():
+    """P3-10: every employee may view their own record (matched on the verified e-mail)."""
+    me = current_user()
+    items = table.scan(FilterExpression=Attr("email").eq(me["user"])).get("Items", [])
+    if not items:
+        abort(404)
+    p = items[0]
+    return {k: p.get(k) for k in ("id", "name", "email", "department", "role", "status")}
 
 
 @app.get("/api/employees")
