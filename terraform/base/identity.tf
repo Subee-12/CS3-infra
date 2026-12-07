@@ -8,6 +8,11 @@ resource "aws_cognito_user_pool" "employees" {
     allow_admin_create_user_only = true # no self sign-up: only the lifecycle workflow creates users
   }
 
+  # Personal welcome mail with a clear guide (Lambda builds the text, Cognito sends it)
+  lambda_config {
+    custom_message = aws_lambda_function.welcome.arn
+  }
+
   username_attributes      = ["email"]
   auto_verified_attributes = ["email"]
 

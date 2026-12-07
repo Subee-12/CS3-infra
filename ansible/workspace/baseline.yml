@@ -55,6 +55,13 @@
         proto: tcp
         from_ip: 127.0.0.1
 
+    - name: RDP from the browser workspace (Guacamole in the app subnets; SG limits it to Guacamole)
+      community.general.ufw:
+        rule: allow
+        port: "3389"
+        proto: tcp
+        from_ip: 10.30.10.0/23
+
     - name: Use XFCE for RDP sessions
       ansible.builtin.copy:
         dest: /etc/skel/.xsession
