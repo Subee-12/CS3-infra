@@ -21,6 +21,7 @@ concurrency:
 env:
   REGISTRY: 519956515893.dkr.ecr.eu-central-1.amazonaws.com
   CLUSTER: cs3-ecs
+  TF_VAR_office_cidrs: ${{ vars.OFFICE_CIDRS }}
 
 jobs:
   build:

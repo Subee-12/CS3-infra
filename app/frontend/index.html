@@ -18,6 +18,7 @@
 <body>
 <h1>Innovatech HR portal</h1>
 <p class="muted" id="who">Loading…</p>
+<p><button id="ws">Open my workspace</button> <span class="muted" id="wsmsg"></span></p>
 
 <div id="hr" hidden>
   <form id="new">
@@ -63,6 +64,19 @@ document.getElementById('new').onsubmit = async ev => {
   await api('/employees', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
   ev.target.reset();
   load();
+};
+
+document.getElementById('ws').onclick = async () => {
+  const msg = document.getElementById('wsmsg');
+  msg.textContent = 'Opening your workspace…';
+  try {
+    const r = await api('/me/workspace');
+    window.open(r.url, '_blank');
+    msg.textContent = 'Your workspace opens in a new tab.';
+  } catch (e) {
+    msg.textContent = e.status === 409 ? 'Your workspace is not ready yet. Try again in a few minutes.'
+                                       : 'Could not open your workspace. Contact IT.';
+  }
 };
 
 api('/me').then(me => {

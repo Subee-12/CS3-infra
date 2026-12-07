@@ -2,3 +2,4 @@ flask==3.1.*
 gunicorn==23.*
 boto3==1.*
 pyjwt[crypto]==2.*
+cryptography>=42
