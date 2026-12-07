@@ -7,6 +7,7 @@ output "sg_ids" {
     api           = aws_security_group.api.id
     ws            = aws_security_group.ws.id
     ws_quarantine = aws_security_group.ws_quarantine.id
+    guac          = aws_security_group.guac.id
   }
 }
 output "employees_table" { value = aws_dynamodb_table.employees.name }
@@ -21,3 +22,4 @@ output "user_pool_client_id" { value = aws_cognito_user_pool_client.portal.id }
 output "user_pool_domain" { value = aws_cognito_user_pool_domain.employees.domain }
 output "ws_launch_templates" { value = { for k, t in aws_launch_template.ws : k => t.name } }
 output "state_machine_arns" { value = { for k, s in aws_sfn_state_machine.lifecycle : k => s.arn } }
+output "nat_public_ip" { value = aws_eip.nat.public_ip }

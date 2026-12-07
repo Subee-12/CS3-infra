@@ -5,3 +5,4 @@ tfplan
 plan.txt
 crash.log
 __pycache__/
+.build/

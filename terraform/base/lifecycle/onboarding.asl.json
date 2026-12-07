@@ -16,7 +16,8 @@
           { "Name": "name", "Value": "{% $states.input.name %}" },
           { "Name": "custom:department", "Value": "{% $states.input.department %}" }
         ],
-        "DesiredDeliveryMediums": ["EMAIL"]
+        "DesiredDeliveryMediums": ["EMAIL"],
+        "ClientMetadata": { "name": "{% $states.input.name %}", "role": "{% $states.input.role %}" }
       },
       "Assign": { "emp": "{% $states.input %}", "tries": 0 },
       "Catch": [{ "ErrorEquals": ["States.ALL"], "Assign": { "emp": "{% $states.input %}", "reason": "{% $states.errorOutput %}" }, "Next": "MarkFailed" }],

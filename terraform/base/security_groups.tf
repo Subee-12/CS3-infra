@@ -109,3 +109,53 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_cognito" {
   from_port         = 443
   to_port           = 443
 }
+
+# ---------- Browser workspace (Guacamole) ----------
+# Employees open their workspace in the browser: ALB -> Guacamole -> RDP to their own workspace.
+resource "aws_security_group" "guac" {
+  name        = "cs3-guac"
+  description = "Guacamole tasks: only from ALB on 8080, RDP only to workspaces"
+  vpc_id      = aws_vpc.cs3.id
+}
+
+resource "aws_vpc_security_group_ingress_rule" "guac_from_alb" {
+  security_group_id            = aws_security_group.guac.id
+  referenced_security_group_id = aws_security_group.alb.id
+  ip_protocol                  = "tcp"
+  from_port                    = 8080
+  to_port                      = 8080
+}
+
+resource "aws_vpc_security_group_egress_rule" "alb_to_guac" {
+  security_group_id            = aws_security_group.alb.id
+  referenced_security_group_id = aws_security_group.guac.id
+  ip_protocol                  = "tcp"
+  from_port                    = 8080
+  to_port                      = 8080
+}
+
+resource "aws_vpc_security_group_egress_rule" "guac_to_ws_rdp" {
+  security_group_id            = aws_security_group.guac.id
+  referenced_security_group_id = aws_security_group.ws.id
+  ip_protocol                  = "tcp"
+  from_port                    = 3389
+  to_port                      = 3389
+}
+
+# Image pulls (Docker Hub) and CloudWatch Logs
+resource "aws_vpc_security_group_egress_rule" "guac_https" {
+  security_group_id = aws_security_group.guac.id
+  cidr_ipv4         = "0.0.0.0/0"
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+}
+
+# Only compliant workspaces (cs3-ws) accept RDP, and only from Guacamole. Quarantine stays closed.
+resource "aws_vpc_security_group_ingress_rule" "ws_rdp_from_guac" {
+  security_group_id            = aws_security_group.ws.id
+  referenced_security_group_id = aws_security_group.guac.id
+  ip_protocol                  = "tcp"
+  from_port                    = 3389
+  to_port                      = 3389
+}
