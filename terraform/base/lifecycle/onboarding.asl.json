@@ -19,7 +19,7 @@
         "DesiredDeliveryMediums": ["EMAIL"],
         "ClientMetadata": { "name": "{% $states.input.name %}", "role": "{% $states.input.role %}" }
       },
-      "Assign": { "emp": "{% $states.input %}", "tries": 0 },
+      "Assign": { "emp": "{% $states.input %}", "tries": 0, "lastRerun": -10 },
       "Catch": [{ "ErrorEquals": ["States.ALL"], "Assign": { "emp": "{% $states.input %}", "reason": "{% $states.errorOutput %}" }, "Next": "MarkFailed" }],
       "Next": "StartWorkspace"
     },
@@ -63,18 +63,29 @@
       "Arguments": { "InstanceId": "{% $instanceId %}" },
       "Assign": { "tries": "{% $tries + 1 %}" },
       "Output": {
-        "ok": "{% $count($states.result.InstanceAssociationStatusInfos) >= 2 and $count($states.result.InstanceAssociationStatusInfos[Status != 'Success']) = 0 %}"
+        "ok": "{% $count($states.result.InstanceAssociationStatusInfos) >= 2 and $count($states.result.InstanceAssociationStatusInfos[Status != 'Success']) = 0 %}",
+        "failed": "{% $count($states.result.InstanceAssociationStatusInfos[Status = 'Failed']) > 0 %}"
       },
-      "Catch": [{ "ErrorEquals": ["States.ALL"], "Assign": { "tries": "{% $tries + 1 %}" }, "Output": { "ok": false }, "Next": "IsCompliant" }],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "Assign": { "tries": "{% $tries + 1 %}" }, "Output": { "ok": false, "failed": false }, "Next": "IsCompliant" }],
       "Next": "IsCompliant"
     },
     "IsCompliant": {
       "Type": "Choice",
       "Choices": [
         { "Condition": "{% $states.input.ok %}", "Next": "OpenNetwork" },
-        { "Condition": "{% $tries >= 45 %}", "Assign": { "reason": "baseline not compliant after 45 minutes" }, "Next": "MarkFailed" }
+        { "Condition": "{% $tries >= 45 %}", "Assign": { "reason": "baseline not compliant after 45 minutes" }, "Next": "MarkFailed" },
+        { "Condition": "{% $states.input.failed and ($tries - $lastRerun) >= 5 %}", "Next": "RerunPlaybooks" }
       ],
       "Default": "WaitForBaseline"
+    },
+    "RerunPlaybooks": {
+      "Type": "Task",
+      "Comment": "3b. A playbook run failed (often: first boot was still installing Ansible). Run them again, at most every 5 minutes.",
+      "Resource": "arn:aws:states:::aws-sdk:ssm:startAssociationsOnce",
+      "Arguments": { "AssociationIds": ${association_ids} },
+      "Assign": { "lastRerun": "{% $tries %}" },
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "Assign": { "lastRerun": "{% $tries %}" }, "Next": "WaitForBaseline" }],
+      "Next": "WaitForBaseline"
     },
     "OpenNetwork": {
       "Type": "Task",

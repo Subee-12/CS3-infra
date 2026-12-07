@@ -1,14 +1,15 @@
 # ---------- Employee lifecycle: Step Functions (onboarding + offboarding) ----------
 locals {
   asl_vars = {
-    user_pool_id  = aws_cognito_user_pool.employees.id
-    lt_hr         = aws_launch_template.ws["HR"].name
-    lt_dev        = aws_launch_template.ws["Developer"].name
-    ws_subnet     = aws_subnet.this["ws-a"].id
-    sg_quarantine = aws_security_group.ws_quarantine.id
-    sg_ws         = aws_security_group.ws.id
-    table         = aws_dynamodb_table.employees.name
-    topic         = aws_sns_topic.alerts.arn
+    user_pool_id    = aws_cognito_user_pool.employees.id
+    lt_hr           = aws_launch_template.ws["HR"].name
+    lt_dev          = aws_launch_template.ws["Developer"].name
+    ws_subnet       = aws_subnet.this["ws-a"].id
+    sg_quarantine   = aws_security_group.ws_quarantine.id
+    sg_ws           = aws_security_group.ws.id
+    table           = aws_dynamodb_table.employees.name
+    topic           = aws_sns_topic.alerts.arn
+    association_ids = jsonencode([for a in aws_ssm_association.ws : a.association_id])
   }
   acct = data.aws_caller_identity.current.account_id
 }
@@ -97,6 +98,12 @@ resource "aws_iam_role_policy" "lifecycle" {
         Effect   = "Allow"
         Action   = "ssm:DeleteParameter"
         Resource = "arn:aws:ssm:eu-central-1:${local.acct}:parameter/cs3/ws/*"
+      },
+      {
+        Sid      = "RerunPlaybooks"
+        Effect   = "Allow"
+        Action   = "ssm:StartAssociationsOnce"
+        Resource = [for a in aws_ssm_association.ws : a.arn]
       },
       { Sid = "Table", Effect = "Allow", Action = "dynamodb:UpdateItem", Resource = aws_dynamodb_table.employees.arn },
       { Sid = "Alert", Effect = "Allow", Action = "sns:Publish", Resource = aws_sns_topic.alerts.arn },
