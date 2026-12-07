@@ -1,6 +1,6 @@
 # Internal ALB: only reachable from inside the VPC (SG: only from compliant workspaces)
 resource "aws_lb" "portal" {
-  name                       = "cs3-alb"
+  name                       = "cs3-portal"
   internal                   = false
   load_balancer_type         = "application"
   subnets                    = [local.base.subnet_ids["public-a"], local.base.subnet_ids["public-b"]]
@@ -28,7 +28,6 @@ resource "tls_self_signed_cert" "portal" {
 resource "aws_acm_certificate" "portal" {
   private_key      = tls_private_key.portal.private_key_pem
   certificate_body = tls_self_signed_cert.portal.cert_pem
-  lifecycle { create_before_destroy = true }
 }
 
 # Who may reach the portal: the office and the workspaces (their traffic leaves via the NAT)
