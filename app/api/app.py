@@ -3,17 +3,23 @@
 Sign-in is done by the ALB (Cognito). The ALB forwards the Cognito access token in
 x-amzn-oidc-accesstoken; the API verifies it and reads the groups (RBAC).
 """
+import base64
+import hashlib
+import hmac
 import os
 import re
 import time
 import uuid
 import json
+from urllib.parse import quote
 
 import urllib.request
 from functools import lru_cache
 
 import boto3
 import jwt
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from boto3.dynamodb.conditions import Attr
 from flask import Flask, jsonify, request, abort
 
@@ -30,6 +36,9 @@ ROLES = {"HR", "Developer"}
 app = Flask(__name__)
 table = boto3.resource("dynamodb", region_name=REGION).Table(TABLE)
 sfn = boto3.client("stepfunctions", region_name=REGION)
+ec2 = boto3.client("ec2", region_name=REGION)
+ssm = boto3.client("ssm", region_name=REGION)
+GUAC_KEY = bytes.fromhex(os.environ.get("GUAC_JSON_KEY", "00" * 16))
 jwks = jwt.PyJWKClient(f"{ISSUER}/.well-known/jwks.json")
 
 
@@ -148,3 +157,52 @@ def offboard_employee(emp_id):
                         input=json.dumps({"id": emp_id, "email": emp["email"], "username": emp["username"]}))
     log("employee_offboarding", by=me["user"], id=emp_id)
     return {"id": emp_id, "status": "Offboarding"}
+
+
+def guac_data(payload):
+    """Guacamole encrypted JSON: HMAC-SHA256 signature + JSON, AES-128-CBC (zero IV), base64."""
+    plain = json.dumps(payload).encode()
+    signed = hmac.new(GUAC_KEY, plain, hashlib.sha256).digest() + plain
+    padder = padding.PKCS7(128).padder()
+    enc = Cipher(algorithms.AES(GUAC_KEY), modes.CBC(b"\0" * 16)).encryptor()
+    data = enc.update(padder.update(signed) + padder.finalize()) + enc.finalize()
+    return base64.b64encode(data).decode()
+
+
+@app.get("/api/me/workspace")
+def open_my_workspace():
+    """Browser workspace: a short-lived Guacamole connection to the caller's OWN workspace only."""
+    me = current_user()
+    items = table.scan(FilterExpression=Attr("email").eq(me["user"])).get("Items", [])
+    emp = items[0] if items else None
+    if not emp or emp.get("status") != "Active" or not emp.get("instanceId"):
+        log("workspace_denied", user=me["user"], reason="no active workspace")
+        abort(409, "Your workspace is not ready yet. Try again in a few minutes.")
+
+    res = ec2.describe_instances(InstanceIds=[emp["instanceId"]])["Reservations"]
+    inst = res[0]["Instances"][0] if res else {}
+    tags = {t["Key"]: t["Value"] for t in inst.get("Tags", [])}
+    if inst.get("State", {}).get("Name") != "running" or tags.get("Username") != emp["username"]:
+        log("workspace_denied", user=me["user"], reason="instance not running or not owned")
+        abort(409, "Your workspace is not running. Contact IT.")
+
+    password = ssm.get_parameter(Name=f"/cs3/ws/{emp['username']}/password",
+                                 WithDecryption=True)["Parameter"]["Value"]
+    data = guac_data({
+        "username": me["user"],
+        "expires": int((time.time() + 120) * 1000),  # link only works for 2 minutes
+        "connections": {
+            "My workspace": {
+                "protocol": "rdp",
+                "parameters": {
+                    "hostname": inst["PrivateIpAddress"], "port": "3389",
+                    "username": emp["username"], "password": password,
+                    "security": "any", "ignore-cert": "true",
+                    "resize-method": "display-update", "server-layout": "en-us-qwerty",
+                    "disable-copy": "false", "enable-drive": "false",
+                },
+            }
+        },
+    })
+    log("workspace_opened", user=me["user"], instance=emp["instanceId"])
+    return {"url": "/guacamole/?data=" + quote(data, safe="")}

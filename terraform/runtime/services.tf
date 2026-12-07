@@ -3,11 +3,12 @@ locals {
   ecr = local.base.ecr_urls
   services = {
     frontend = {
-      image = "${local.ecr["cs3/frontend"]}:${local.image_tag}"
-      port  = 8080
-      sg    = local.base.sg_ids["frontend"]
-      role  = null
-      env   = []
+      image   = "${local.ecr["cs3/frontend"]}:${local.image_tag}"
+      port    = 8080
+      sg      = local.base.sg_ids["frontend"]
+      role    = null
+      env     = []
+      secrets = []
     }
     api = {
       image = "${local.ecr["cs3/api"]}:${local.image_tag}"
@@ -20,6 +21,7 @@ locals {
         { name = "ONBOARDING_ARN", value = local.base.state_machine_arns["onboarding"] },
         { name = "OFFBOARDING_ARN", value = local.base.state_machine_arns["offboarding"] },
       ]
+      secrets = [{ name = "GUAC_JSON_KEY", valueFrom = aws_ssm_parameter.guac_key.arn }]
     }
   }
 }
@@ -46,6 +48,7 @@ resource "aws_ecs_task_definition" "app" {
     readonlyRootFilesystem = false
     portMappings           = [{ containerPort = each.value.port, protocol = "tcp" }]
     environment            = each.value.env
+    secrets                = each.value.secrets
     logConfiguration = {
       logDriver = "awslogs"
       options = {

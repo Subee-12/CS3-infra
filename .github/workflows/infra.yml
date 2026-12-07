@@ -21,6 +21,7 @@ concurrency:
 env:
   TF_IN_AUTOMATION: "true"
   TF_VAR_alert_email: ${{ vars.ALERT_EMAIL }}
+  TF_VAR_office_cidrs: ${{ vars.OFFICE_CIDRS }} # e.g. ["145.93.0.0/16"]: who may open the portal
 
 jobs:
   terraform:
