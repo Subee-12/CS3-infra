@@ -28,7 +28,6 @@ resource "tls_self_signed_cert" "portal" {
 resource "aws_acm_certificate" "portal" {
   private_key      = tls_private_key.portal.private_key_pem
   certificate_body = tls_self_signed_cert.portal.cert_pem
-  lifecycle { create_before_destroy = true }
 }
 
 # Who may reach the portal: the office and the workspaces (their traffic leaves via the NAT)
