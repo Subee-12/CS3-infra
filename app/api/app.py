@@ -159,6 +159,14 @@ def offboard_employee(emp_id):
     return {"id": emp_id, "status": "Offboarding"}
 
 
+def _has_param(name):
+    try:
+        ssm.get_parameter(Name=name)
+        return True
+    except Exception:
+        return False
+
+
 def guac_data(payload):
     """Guacamole encrypted JSON: HMAC-SHA256 signature + JSON, AES-128-CBC (zero IV), base64."""
     plain = json.dumps(payload).encode()
@@ -182,9 +190,22 @@ def open_my_workspace():
     res = ec2.describe_instances(InstanceIds=[emp["instanceId"]])["Reservations"]
     inst = res[0]["Instances"][0] if res else {}
     tags = {t["Key"]: t["Value"] for t in inst.get("Tags", [])}
-    if inst.get("State", {}).get("Name") != "running" or tags.get("Username") != emp["username"]:
-        log("workspace_denied", user=me["user"], reason="instance not running or not owned")
-        abort(409, "Your workspace is not running. Contact IT.")
+    state = inst.get("State", {}).get("Name")
+    if tags.get("Username") != emp["username"]:
+        log("workspace_denied", user=me["user"], reason="instance not owned")
+        abort(409, "Your workspace is not available. Contact IT.")
+    if state == "stopped":  # paused by the cost saver (evening or idle): start it on demand
+        hold = ssm.get_parameter(Name="/cs3/cost/budget-hold")["Parameter"]["Value"] if _has_param("/cs3/cost/budget-hold") else "false"
+        if hold == "true":
+            log("workspace_denied", user=me["user"], reason="budget hold")
+            abort(409, "Workspaces are paused because the budget is reached. Contact IT.")
+        ec2.start_instances(InstanceIds=[emp["instanceId"]])
+        ec2.delete_tags(Resources=[emp["instanceId"]], Tags=[{"Key": "cs3-paused"}])
+        log("workspace_started", user=me["user"], instance=emp["instanceId"])
+        return {"starting": True, "message": "Your workspace is starting. Try again in about 2 minutes."}, 202
+    if state != "running":
+        log("workspace_denied", user=me["user"], reason=f"instance {state}")
+        abort(409, "Your workspace is starting. Try again in a minute.")
 
     password = ssm.get_parameter(Name=f"/cs3/ws/{emp['username']}/password",
                                  WithDecryption=True)["Parameter"]["Value"]

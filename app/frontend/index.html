@@ -71,6 +71,7 @@ document.getElementById('ws').onclick = async () => {
   msg.textContent = 'Opening your workspace…';
   try {
     const r = await api('/me/workspace');
+    if (r.starting) { msg.textContent = r.message; return; }
     window.open(r.url, '_blank');
     msg.textContent = 'Your workspace opens in a new tab.';
   } catch (e) {

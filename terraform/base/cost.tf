@@ -21,13 +21,18 @@ resource "aws_budgets_budget" "monthly" {
   }
 
   dynamic "notification" {
-    for_each = [{ t = 50, type = "ACTUAL" }, { t = 80, type = "ACTUAL" }, { t = 100, type = "FORECASTED" }]
+    # 80% actual goes to the budget guard: the cost-saver Lambda pauses everything
+    for_each = [
+      { t = 50, type = "ACTUAL", topic = aws_sns_topic.alerts.arn },
+      { t = 80, type = "ACTUAL", topic = aws_sns_topic.budget_guard.arn },
+      { t = 100, type = "FORECASTED", topic = aws_sns_topic.alerts.arn },
+    ]
     content {
       comparison_operator       = "GREATER_THAN"
       threshold                 = notification.value.t
       threshold_type            = "PERCENTAGE"
       notification_type         = notification.value.type
-      subscriber_sns_topic_arns = [aws_sns_topic.alerts.arn]
+      subscriber_sns_topic_arns = [notification.value.topic]
     }
   }
 }
