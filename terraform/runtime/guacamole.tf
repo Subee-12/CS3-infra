@@ -156,9 +156,18 @@ resource "aws_iam_role_policy" "api_workspace" {
     Statement = [
       { Effect = "Allow", Action = "ec2:DescribeInstances", Resource = "*" },
       {
-        Effect   = "Allow"
-        Action   = "ssm:GetParameter"
-        Resource = "arn:aws:ssm:eu-central-1:${data.aws_caller_identity.current.account_id}:parameter/cs3/ws/*"
+        Effect    = "Allow"
+        Action    = ["ec2:StartInstances", "ec2:DeleteTags"]
+        Resource  = "arn:aws:ec2:eu-central-1:${data.aws_caller_identity.current.account_id}:instance/*"
+        Condition = { StringEquals = { "aws:ResourceTag/cs3-workspace" = "true" } }
+      },
+      {
+        Effect = "Allow"
+        Action = "ssm:GetParameter"
+        Resource = [
+          "arn:aws:ssm:eu-central-1:${data.aws_caller_identity.current.account_id}:parameter/cs3/ws/*",
+          "arn:aws:ssm:eu-central-1:${data.aws_caller_identity.current.account_id}:parameter/cs3/cost/budget-hold",
+        ]
       }
     ]
   })

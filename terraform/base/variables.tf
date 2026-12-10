@@ -16,3 +16,9 @@ variable "budget_limit_usd" {
 variable "alert_email" {
   type = string
 }
+
+variable "office_hours" {
+  description = "Working hours (Europe/Amsterdam) when the environment runs"
+  type        = object({ start = number, stop = number })
+  default     = { start = 8, stop = 18 }
+}
